@@ -1,12 +1,25 @@
 import { useCallback, useEffect, useState } from 'react';
-import { ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
 import { useFocusEffect } from 'expo-router';
-import { loadSettings, saveSettings, Settings, SCHOOL_LABELS } from '../../lib/settings';
-import { nextPrayer, PRAYER_LABELS, PrayerSlot, todaysPrayers } from '../../lib/prayer';
+import { loadSettings, saveSettings, Settings, SCHOOL_LABELS, METHOD_LABELS } from '../../lib/settings';
+import {
+  currentPrayer,
+  nextPrayer,
+  PRAYER_LABELS,
+  PrayerName,
+  PrayerSlot,
+  todaysPrayers,
+} from '../../lib/prayer';
 import { cancelAzaan, scheduleAzaan } from '../../lib/azaan';
+import { addEntry, dayKey, loadEntries, PlaceType, PrayerEntry, PrayerStatus, STATUS_LABELS } from '../../lib/log';
+import { getCurrentCoords } from '../../lib/location';
+import MarkPrayerSheet from '../../components/MarkPrayerSheet';
 import { colors, spacing } from '../../lib/theme';
 
 const fmt = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' });
+
+// A prayer is "on time" if marked within this many minutes of its start.
+const ON_TIME_WINDOW_MIN = 60;
 
 function formatCountdown(ms: number): string {
   const totalMin = Math.max(0, Math.round(ms / 60000));
@@ -17,15 +30,19 @@ function formatCountdown(ms: number): string {
 
 export default function Home() {
   const [settings, setSettings] = useState<Settings | null>(null);
+  const [entries, setEntries] = useState<PrayerEntry[]>([]);
   const [now, setNow] = useState(new Date());
+  const [sheetOpen, setSheetOpen] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
 
   const reload = useCallback(() => {
     loadSettings().then(setSettings);
+    loadEntries().then(setEntries);
   }, []);
 
   useFocusEffect(reload);
 
-  // Refresh the countdown every 30 seconds.
   useEffect(() => {
     const id = setInterval(() => setNow(new Date()), 30000);
     return () => clearInterval(id);
@@ -34,23 +51,55 @@ export default function Home() {
   if (!settings?.coords) {
     return (
       <View style={styles.center}>
-        <Text style={styles.muted}>Location is not set. Restart onboarding from More.</Text>
+        <Text style={styles.muted}>Location is not set. Run setup again from More.</Text>
       </View>
     );
   }
 
   const coords = settings.coords;
-  const next: PrayerSlot = nextPrayer(coords, now, settings.school);
-  const today = todaysPrayers(coords, now, settings.school);
+  const cfg = { school: settings.school, method: settings.method };
+  const next: PrayerSlot = nextPrayer(coords, now, cfg);
+  const today = todaysPrayers(coords, now, cfg);
+  const due = currentPrayer(coords, now, cfg);
+  const todayKey = dayKey(now);
+  const dueRecorded = due
+    ? entries.find((e) => e.date === todayKey && e.prayer === due.name)
+    : undefined;
+
+  // Suggest "on time" if within the window after the prayer started.
+  const suggested: PrayerStatus =
+    due && now.getTime() - due.time.getTime() <= ON_TIME_WINDOW_MIN * 60000 ? 'on_time' : 'late';
 
   async function toggleAzaan(value: boolean) {
     const updated = await saveSettings({ azaanEnabled: value });
     setSettings(updated);
     if (value && updated.coords) {
-      await scheduleAzaan(updated.coords, updated.school);
+      await scheduleAzaan(updated.coords, { school: updated.school, method: updated.method });
     } else {
       await cancelAzaan();
     }
+  }
+
+  async function markPrayed(status: PrayerStatus, placeType: PlaceType) {
+    if (!due) return;
+    setSaving(true);
+    let loc: { lat: number; lng: number } | null = null;
+    try {
+      loc = await getCurrentCoords();
+    } catch {
+      loc = null;
+    }
+    await addEntry({
+      date: todayKey,
+      prayer: due.name as PrayerName,
+      status,
+      placeType,
+      ...(loc ? { lat: loc.lat, lng: loc.lng, accuracyM: undefined } : {}),
+    });
+    setEntries(await loadEntries());
+    setSaving(false);
+    setSheetOpen(false);
+    setNotice(loc ? null : 'Saved without location (permission not given).');
   }
 
   return (
@@ -63,11 +112,32 @@ export default function Home() {
       </View>
 
       <View style={styles.card}>
+        {due ? (
+          dueRecorded ? (
+            <View style={styles.row}>
+              <Text style={styles.rowName}>{PRAYER_LABELS[due.name]} recorded</Text>
+              <Text style={styles.recorded}>✓ {STATUS_LABELS[dueRecorded.status]}</Text>
+            </View>
+          ) : (
+            <Pressable onPress={() => setSheetOpen(true)} style={styles.markButton}>
+              <Text style={styles.markText}>Mark {PRAYER_LABELS[due.name]} as prayed</Text>
+            </Pressable>
+          )
+        ) : (
+          <Text style={styles.muted}>No prayer due yet today.</Text>
+        )}
+        {notice ? <Text style={styles.small}>{notice}</Text> : null}
+      </View>
+
+      <View style={styles.card}>
         {today.map((p) => {
           const isNext = p.name === next.name && p.time.getTime() === next.time.getTime();
+          const recorded = entries.some((e) => e.date === todayKey && e.prayer === p.name);
           return (
             <View key={p.name} style={[styles.row, isNext && styles.rowActive]}>
-              <Text style={[styles.rowName, isNext && styles.rowNameActive]}>{PRAYER_LABELS[p.name]}</Text>
+              <Text style={[styles.rowName, isNext && styles.rowNameActive]}>
+                {PRAYER_LABELS[p.name]} {recorded ? '✓' : ''}
+              </Text>
               <Text style={[styles.rowTime, isNext && styles.rowNameActive]}>{fmt.format(p.time)}</Text>
             </View>
           );
@@ -83,8 +153,19 @@ export default function Home() {
             trackColor={{ true: colors.primary, false: colors.border }}
           />
         </View>
-        <Text style={styles.small}>School: {SCHOOL_LABELS[settings.school]}</Text>
+        <Text style={styles.small}>
+          {SCHOOL_LABELS[settings.school]} · {METHOD_LABELS[settings.method]}
+        </Text>
       </View>
+
+      <MarkPrayerSheet
+        visible={sheetOpen}
+        prayer={due?.name ?? null}
+        suggestedStatus={suggested}
+        saving={saving}
+        onCancel={() => setSheetOpen(false)}
+        onSave={markPrayed}
+      />
     </ScrollView>
   );
 }
@@ -105,5 +186,8 @@ const styles = StyleSheet.create({
   rowName: { color: colors.text, fontSize: 16 },
   rowNameActive: { color: colors.primary, fontWeight: '700' },
   rowTime: { color: colors.text, fontSize: 16, fontVariant: ['tabular-nums'] },
+  recorded: { color: colors.primary, fontSize: 16, fontWeight: '600' },
+  markButton: { backgroundColor: colors.primary, borderRadius: 12, paddingVertical: 14, alignItems: 'center', minHeight: 48, margin: spacing.xs },
+  markText: { color: colors.primaryText, fontSize: 16, fontWeight: '600' },
   small: { color: colors.muted, fontSize: 13, paddingHorizontal: spacing.md, paddingBottom: spacing.sm },
 });

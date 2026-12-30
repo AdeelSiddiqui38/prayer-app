@@ -14,6 +14,13 @@ Stack: Expo Router, adhan (prayer times, on-device), expo-location, expo-notific
     npx tsc --noEmit          # type-check (passes)
     npx expo export --platform android --output-dir /tmp/out   # bundle check (passes)
 
+## Milestone 2 status (built)
+- [x] Mark prayed from Home (status + place, optional location)
+- [x] Footprints map (Leaflet + OpenStreetMap)
+- [x] Prayer log with monthly summary, qadha entries, delete
+- [x] Settings: calculation method, delete data
+- [ ] Footprints stored in AsyncStorage (encryption is a follow-up)
+
 ## Milestone 1 status
 - [x] Onboarding (school of thought, location, start as guest)
 - [x] Prayer times via adhan (Hanafi Asr vs other schools; NorthAmerica or MuslimWorldLeague method)

@@ -5,7 +5,7 @@ import {
   Madhab,
   PrayerTimes,
 } from 'adhan';
-import type { Coords, School } from './settings';
+import type { Coords, MethodChoice, School } from './settings';
 
 export type PrayerName = 'fajr' | 'dhuhr' | 'asr' | 'maghrib' | 'isha';
 
@@ -19,47 +19,72 @@ export const PRAYER_LABELS: Record<PrayerName, string> = {
   isha: 'Isha',
 };
 
+export type PrayerConfig = { school: School; method: MethodChoice };
+
 // Kaaba, Mecca
 const KAABA = { lat: 21.4225, lng: 39.8262 };
 
-// Rough North America box. Used only to pick a default calculation method
-// until the user chooses one (open item in MVP_SPEC.md).
+// Rough North America box, used only when the method is 'auto'.
 function isNorthAmerica({ lat, lng }: Coords): boolean {
   return lat >= 15 && lat <= 72 && lng <= -50 && lng >= -170;
 }
 
-function paramsFor(school: School, coords: Coords): CalculationParameters {
-  const params = isNorthAmerica(coords)
-    ? CalculationMethod.NorthAmerica()
-    : CalculationMethod.MuslimWorldLeague();
+function methodParams(method: MethodChoice, coords: Coords): CalculationParameters {
+  const choice =
+    method === 'auto' ? (isNorthAmerica(coords) ? 'northAmerica' : 'muslimWorldLeague') : method;
+  switch (choice) {
+    case 'northAmerica':
+      return CalculationMethod.NorthAmerica();
+    case 'karachi':
+      return CalculationMethod.Karachi();
+    case 'ummAlQura':
+      return CalculationMethod.UmmAlQura();
+    case 'egyptian':
+      return CalculationMethod.Egyptian();
+    default:
+      return CalculationMethod.MuslimWorldLeague();
+  }
+}
+
+function paramsFor(cfg: PrayerConfig, coords: Coords): CalculationParameters {
+  const params = methodParams(cfg.method, coords);
   // Hanafi uses the later Asr time; the other schools use the earlier one.
-  params.madhab = school === 'hanafi' ? Madhab.Hanafi : Madhab.Shafi;
+  params.madhab = cfg.school === 'hanafi' ? Madhab.Hanafi : Madhab.Shafi;
   return params;
 }
 
-export function prayerTimesFor(coords: Coords, date: Date, school: School): PrayerTimes {
-  const coordinates = new Coordinates(coords.lat, coords.lng);
-  return new PrayerTimes(coordinates, date, paramsFor(school, coords));
+export function prayerTimesFor(coords: Coords, date: Date, cfg: PrayerConfig): PrayerTimes {
+  return new PrayerTimes(new Coordinates(coords.lat, coords.lng), date, paramsFor(cfg, coords));
 }
 
 export type PrayerSlot = { name: PrayerName; time: Date };
 
-export function todaysPrayers(coords: Coords, now: Date, school: School): PrayerSlot[] {
-  const times = prayerTimesFor(coords, now, school);
+export function todaysPrayers(coords: Coords, now: Date, cfg: PrayerConfig): PrayerSlot[] {
+  const times = prayerTimesFor(coords, now, cfg);
   return PRAYERS.map((name) => ({ name, time: times.timeForPrayer(name) as Date }));
 }
 
-// Returns the next prayer after `now`, looking into tomorrow if needed.
-export function nextPrayer(coords: Coords, now: Date, school: School): PrayerSlot {
-  const today = todaysPrayers(coords, now, school);
+// Next prayer after `now`, looking into tomorrow if needed.
+export function nextPrayer(coords: Coords, now: Date, cfg: PrayerConfig): PrayerSlot {
+  const today = todaysPrayers(coords, now, cfg);
   const upcoming = today.find((p) => p.time.getTime() > now.getTime());
   if (upcoming) return upcoming;
   const tomorrow = new Date(now);
   tomorrow.setDate(tomorrow.getDate() + 1);
-  return todaysPrayers(coords, tomorrow, school)[0];
+  return todaysPrayers(coords, tomorrow, cfg)[0];
 }
 
-// Initial great-circle bearing from the user to the Kaaba, in degrees clockwise from true north.
+// Most recent prayer whose time has started (today only), or null before Fajr.
+export function currentPrayer(coords: Coords, now: Date, cfg: PrayerConfig): PrayerSlot | null {
+  const today = todaysPrayers(coords, now, cfg);
+  let current: PrayerSlot | null = null;
+  for (const p of today) {
+    if (p.time.getTime() <= now.getTime()) current = p;
+  }
+  return current;
+}
+
+// Initial great-circle bearing from the user to the Kaaba, degrees clockwise from true north.
 export function qiblaBearing({ lat, lng }: Coords): number {
   const toRad = (d: number) => (d * Math.PI) / 180;
   const toDeg = (r: number) => (r * 180) / Math.PI;

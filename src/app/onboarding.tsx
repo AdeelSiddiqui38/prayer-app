@@ -25,7 +25,7 @@ export default function Onboarding() {
     }
     await saveSettings({ onboarded: true, school, coords, azaanEnabled: true });
     if (await ensureAzaanChannel()) {
-      await scheduleAzaan(coords, school);
+      await scheduleAzaan(coords, { school, method: 'auto' });
     }
     setBusy(false);
     router.replace('/(tabs)');
